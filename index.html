@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Health Alerts | Almaty</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&family=Rubik:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="background-glow"></div>
+
+  <div id="registerModal" class="modal-overlay hidden" aria-hidden="true">
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="registerTitle">
+      <h2 id="registerTitle">Регистрация пользователя</h2>
+      <p id="registerModeLabel" class="modal-hint">Введите данные профиля для персонализации предупреждений.</p>
+      <form id="registerForm" class="register-form">
+        <label>
+          Логин
+          <input id="usernameInput" name="username" type="text" maxlength="32" autocomplete="username" required />
+        </label>
+        <label>
+          Пароль
+          <input id="passwordInput" name="password" type="password" minlength="8" maxlength="64" autocomplete="current-password" required />
+        </label>
+        <label>
+          Имя
+          <input id="firstNameInput" name="firstName" type="text" maxlength="40" required />
+        </label>
+        <label>
+          Фамилия
+          <input id="lastNameInput" name="lastName" type="text" maxlength="40" required />
+        </label>
+        <label>
+          Группа пользователя
+          <select id="registerGroupSelect" name="userGroup" required>
+            <option value="children">Дети</option>
+            <option value="elderly">Пожилые</option>
+            <option value="asthma">Астматики</option>
+            <option value="general">Общая группа</option>
+          </select>
+        </label>
+        <label>
+          Чувствительность
+          <select id="registerSensitivitySelect" name="sensitivity" required>
+            <option value="high">Высокая</option>
+            <option value="medium" selected>Средняя</option>
+            <option value="low">Низкая</option>
+          </select>
+        </label>
+        <div class="modal-actions">
+          <button id="registerSubmitBtn" class="primary-btn" type="submit">Сохранить профиль</button>
+          <button id="registerCancelBtn" class="ghost-btn" type="button">Отмена</button>
+        </div>
+      </form>
+      <p id="registerError" class="register-error"></p>
+    </section>
+  </div>
+
+  <main class="app-shell">
+    <nav class="top-nav card reveal">
+      <div class="brand-block">
+        <span class="brand-title">Smart Health Alerts</span>
+        <span class="brand-subtitle">Персональные оповещения по GPS</span>
+      </div>
+      <div class="nav-actions">
+        <button id="registerOpenBtn" class="ghost-btn" type="button">Регистрация</button>
+        <button id="loginOpenBtn" class="ghost-btn" type="button">Вход</button>
+        <button id="logoutBtn" class="primary-btn" type="button">Выход</button>
+      </div>
+    </nav>
+
+    <header class="hero card reveal">
+      <p class="kicker">Smart City</p>
+      <h1>Smart Health Alerts при смоге</h1>
+      <p class="lead">
+        Платформа получает реальные PM2.5 точки OpenAQ, строит прогноз AQI,
+        отправляет уведомления в браузер и Telegram и учитывает профиль пользователя.
+      </p>
+      <p id="profileBadge" class="profile-badge">Профиль: не задан</p>
+    </header>
+
+    <section class="controls card reveal delay-1">
+      <div class="control-group toggle-wrap">
+        <span>Источник данных</span>
+        <div class="segmented" id="sourceSegment">
+          <button class="segment active" data-source="realtime" type="button">OpenAQ</button>
+          <button class="segment" data-source="simulation" type="button">Симуляция</button>
+        </div>
+      </div>
+
+      <div class="control-group toggle-wrap">
+        <span>Канал уведомлений</span>
+        <div class="segmented" id="channelSegment">
+          <button class="segment active" data-channel="push" type="button">Push</button>
+          <button class="segment" data-channel="telegram" type="button">Telegram</button>
+        </div>
+      </div>
+
+      <button id="refreshBtn" class="primary-btn" type="button">Обновить данные</button>
+      <button id="editProfileBtn" class="ghost-btn" type="button">Редактировать профиль</button>
+    </section>
+
+    <section class="status-strip reveal delay-2">
+      <p id="dataStatus" class="status-chip status-neutral">Подключение к backend...</p>
+    </section>
+
+    <section class="metrics-grid reveal delay-2">
+      <article class="metric card">
+        <p>Средний AQI по городу</p>
+        <h2 id="cityAqi">--</h2>
+        <span id="cityAqiLabel">Ожидание данных...</span>
+      </article>
+      <article class="metric card">
+        <p>Точек с высоким риском</p>
+        <h2 id="highRiskCount">--</h2>
+        <span id="coverageCount">по доступным точкам</span>
+      </article>
+      <article class="metric card">
+        <p>Прогноз AQI на 24 часа</p>
+        <h2 id="forecastTrend">--</h2>
+        <span id="forecastDirection">Сбор статистики...</span>
+      </article>
+      <article class="metric card">
+        <p id="nearestMonitorLabel">AQI ближайшего монитора (--)</p>
+        <h2 id="nearestAqiNow">--</h2>
+        <span id="nearestAqiSummary">+24ч: -- | min: -- | max: --</span>
+      </article>
+      <article class="metric card">
+        <p>Последнее оповещение</p>
+        <h2 id="lastAlertTime">--:--</h2>
+        <span id="lastAlertChannel">Канал: Push</span>
+      </article>
+    </section>
+
+    <section class="board reveal delay-3">
+      <article class="map-panel card">
+        <div class="panel-header">
+          <h3>Карта города (OpenStreetMap)</h3>
+          <p>Интерактивная карта с PM2.5 точками и вашим GPS.</p>
+        </div>
+        <div id="cityMap" class="city-map"></div>
+      </article>
+
+      <article class="table-panel card">
+        <div class="panel-header">
+          <h3>Мониторинг по локациям</h3>
+          <p>Текущие данные и персональный риск</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Локация</th>
+                <th>PM2.5</th>
+                <th>AQI</th>
+                <th>Риск</th>
+                <th>Тренд</th>
+              </tr>
+            </thead>
+            <tbody id="districtRows"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <section class="alerts-grid reveal delay-4">
+      <article class="forecast-panel card">
+        <div class="panel-header">
+          <h3 id="forecastPanelTitle">Прогноз AQI на 24 часа (--)</h3>
+          <p id="forecastPanelSubtitle">По ближайшему монитору (--): сейчас, +4ч, +8ч, +12ч, +16ч, +20ч, +24ч</p>
+        </div>
+        <div id="forecastChart" class="forecast-chart" aria-label="График прогноза AQI"></div>
+        <p id="forecastMonitorName" class="forecast-monitor-name">Монитор: --</p>
+      </article>
+
+      <article class="alert-panel card">
+        <div class="panel-header">
+          <h3>Журнал уведомлений</h3>
+          <p>Оповещения отправляются только по ближайшему монитору</p>
+        </div>
+        <ul id="alertsList" class="alerts-list"></ul>
+      </article>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="app.js?v=20260211-2"></script>
+</body>
+</html>

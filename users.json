@@ -1,0 +1,12 @@
+{
+  "fichka10": {
+    "username": "fichka10",
+    "firstName": "Alihan",
+    "lastName": "Mukhametkali",
+    "userGroup": "asthma",
+    "sensitivity": "high",
+    "passwordHash": "bd55c07581f31bd719cbfc5955aaa5ad$88675be484d91547a7433de6c64280a8b84c49801ddf3d85853e372f6c3592e8",
+    "createdAt": "2026-02-11T07:11:02.042995+00:00",
+    "updatedAt": "2026-02-11T07:12:33.048883+00:00"
+  }
+}
