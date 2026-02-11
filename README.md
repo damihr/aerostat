@@ -1,2 +1,33 @@
-# AEROSTAT
-Smart Health Alerts is a GPS-based air quality monitoring web app for Almaty that pulls real PM2.5 data from OpenAQ, converts it to AQI, builds a 24-hour forecast for the nearest monitor, and sends personalized Push/Telegram health alerts.
+# Smart Health Alerts
+
+Smart Health Alerts is a lightweight web platform for personal air-quality risk monitoring in Almaty.
+
+The app uses real PM2.5 data from OpenAQ, computes AQI, shows nearby monitoring points on an interactive map, and generates a 24-hour AQI forecast for the nearest monitor.  
+Users can create a profile (group + sensitivity) to receive personalized health recommendations and alerts via browser Push or Telegram.
+
+## Key Features
+
+- Real-time PM2.5 data from OpenAQ
+- AQI conversion and risk-level classification
+- 24-hour nearest-monitor AQI forecast with trend visualization
+- Interactive city map (OpenStreetMap + Leaflet)
+- Personalized alert logic by user group and sensitivity
+- Browser Push and Telegram notifications
+- Local user registration/login and profile editing
+- Simulation mode fallback when real-time data is unavailable
+
+## Tech Stack
+
+- Frontend: Vanilla JavaScript, HTML, CSS, Leaflet
+- Backend: Python (`http.server`-based API), OpenAQ API integration
+- Storage: local JSON/JSONL files in `data/`
+
+## Quick Start
+
+1. Clone the repository
+2. Create `.env` in `smart_health_alerts/` and set:
+   - `OPENAQ_API_KEY=...`
+   - Optional Telegram variables if enabled
+3. Run:
+   ```bash
+   python server.py
