@@ -31,3 +31,18 @@ Users can create a profile (group + sensitivity) to receive personalized health 
 3. Run:
    ```bash
    python server.py
+
+## How to Find Telegram `chat_id`
+
+To enable Telegram alerts, you need your bot token and a target `chat_id`.
+
+resend any message from the bot and use **@Getmyid_bot** to get your TELEGRAM_CHAT_ID
+
+### 1. Create a bot and get token
+1. Open Telegram and search for **@BotFather**
+2. Run `/newbot`
+3. Follow steps and copy the bot token
+4. Put it in `.env`:
+   ```env
+   TELEGRAM_BOT_TOKEN=your_bot_token
+
