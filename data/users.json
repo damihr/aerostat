@@ -1,0 +1,12 @@
+{
+  "sigma": {
+    "username": "sigma",
+    "firstName": "Damir",
+    "lastName": "Kamalov",
+    "userGroup": "children",
+    "sensitivity": "high",
+    "passwordHash": "a59659959df43478b03c321fc3fe86c5$d1e33794932f3ff320619d645e8c15b9ca7507d752ab886b9c0c93de5bc7855f",
+    "createdAt": "2026-02-12T09:45:29.868505+00:00",
+    "updatedAt": "2026-02-12T09:45:29.869975+00:00"
+  }
+}

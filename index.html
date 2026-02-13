@@ -51,11 +51,27 @@
             <option value="low">Низкая</option>
           </select>
         </label>
+        <label id="labelTelegramInterval" class="profile-telegram-field">
+          Интервал обновлений в Telegram (мин)
+          <select id="registerIntervalSelect" name="updateIntervalMinutes">
+            <option value="1">1</option>
+            <option value="10">10</option>
+            <option value="30">30</option>
+            <option value="60" selected>60</option>
+            <option value="360">360 (6 ч)</option>
+            <option value="720">720 (12 ч)</option>
+          </select>
+        </label>
+        <label id="labelTelegramThreshold" class="profile-telegram-field">
+          <input id="registerThresholdCheck" name="alertOnlyWhenThreshold" type="checkbox" />
+          Присылать в Telegram только при превышении порога
+        </label>
         <div class="modal-actions">
           <button id="registerSubmitBtn" class="primary-btn" type="submit">Сохранить профиль</button>
           <button id="registerCancelBtn" class="ghost-btn" type="button">Отмена</button>
         </div>
       </form>
+      <p id="registerSwitchMode" class="modal-switch"></p>
       <p id="registerError" class="register-error"></p>
     </section>
   </div>
@@ -100,8 +116,20 @@
         </div>
       </div>
 
-      <button id="refreshBtn" class="primary-btn" type="button">Обновить данные</button>
       <button id="editProfileBtn" class="ghost-btn" type="button">Редактировать профиль</button>
+
+      <div id="telegramBotBlock" class="telegram-bot-block card">
+        <div class="telegram-bot-row">
+          <div class="telegram-bot-info">
+            <h3 class="telegram-bot-title">Telegram-бот</h3>
+            <p class="telegram-bot-desc">Один аккаунт с сайтом: войдите на сайте или в боте (<code>/register</code> / <code>/link</code>). Без входа — только обновления по интервалу; с аккаунтом — порог по чувствительности и профиль. Отправьте геолокацию в боте — получите AQI и ближайшие точки.</p>
+            <a id="telegramBotLink" href="#" target="_blank" rel="noopener" class="telegram-bot-btn primary-btn">Открыть в Telegram</a>
+          </div>
+          <div class="telegram-qr-wrap">
+            <img id="telegramBotQr" src="" alt="QR в Telegram" width="140" height="140" />
+          </div>
+        </div>
+      </div>
     </section>
 
     <section class="status-strip reveal delay-2">
@@ -140,9 +168,15 @@
       <article class="map-panel card">
         <div class="panel-header">
           <h3>Карта города (OpenStreetMap)</h3>
-          <p>Интерактивная карта с PM2.5 точками и вашим GPS.</p>
+          <p>Интерактивная карта с PM2.5 точками и вашим GPS. Цвет зоны: качество воздуха.</p>
         </div>
         <div id="cityMap" class="city-map"></div>
+        <div class="map-legend" aria-label="Легенда AQI">
+          <span class="map-legend-item" style="--legend-color:#43b26f">Хорошо</span>
+          <span class="map-legend-item" style="--legend-color:#e5b244">Умеренно</span>
+          <span class="map-legend-item" style="--legend-color:#eb8449">Вредно</span>
+          <span class="map-legend-item" style="--legend-color:#cc4d4d">Опасно</span>
+        </div>
       </article>
 
       <article class="table-panel card">
@@ -180,7 +214,7 @@
       <article class="alert-panel card">
         <div class="panel-header">
           <h3>Журнал уведомлений</h3>
-          <p>Оповещения отправляются только по ближайшему монитору</p>
+          <p>Здесь появляются оповещения, когда ближайший к вам монитор превышает порог риска по вашему профилю (группа и чувствительность). Отправляются в браузер (Push) или в Telegram после привязки бота.</p>
         </div>
         <ul id="alertsList" class="alerts-list"></ul>
       </article>
@@ -188,6 +222,7 @@
   </main>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="app.js?v=20260211-2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3-delaunay@6.0.4/dist/d3-delaunay.min.js"></script>
+  <script src="app.js?v=20260212-1"></script>
 </body>
 </html>

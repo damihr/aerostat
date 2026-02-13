@@ -1,10 +1,12 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
+import sqlite3
 import ssl
 import threading
 import time
@@ -22,26 +24,75 @@ DATA_DIR = BASE_DIR / "data"
 REGISTRATIONS_FILE = DATA_DIR / "registrations.jsonl"
 USERS_FILE = DATA_DIR / "users.json"
 
+# Database (shared with telegram_bot.py)
+import db as _db
+
 OPENAQ_BASE = "https://api.openaq.org/v3"
 PM25_PARAMETER_ID = 2
 DEFAULT_LAT = 43.238949
 DEFAULT_LON = 76.889709
 DEFAULT_RADIUS_M = 25_000
-DEFAULT_LIMIT = 12
+DEFAULT_LIMIT = 40
 MAX_OBS_AGE_HOURS = 24
-CACHE_TTL_SECONDS = 180
+CACHE_TTL_SECONDS = 60
 
 ALLOWED_GROUPS = {"children", "elderly", "asthma", "general"}
 ALLOWED_SENSITIVITY = {"high", "medium", "low"}
 MIN_PASSWORD_LENGTH = 8
 
-_snapshot_cache: dict[str, Any] = {
-    "key": None,
-    "expires_at": 0.0,
-    "payload": None,
-}
+# Per-key cache so same (lat,lon) area gets same snapshot on web and Telegram (zones match)
+_snapshot_cache_max = 32
+_snapshot_cache: dict[str, dict[str, Any]] = {}  # cache_key -> {"expires_at": float, "payload": snapshot}
 _cache_lock = threading.Lock()
 _users_lock = threading.Lock()
+
+
+def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = math.pi / 180
+    dlat = (lat2 - lat1) * r
+    dlon = (lon2 - lon1) * r
+    a = math.sin(dlat / 2) ** 2 + math.cos(lat1 * r) * math.cos(lat2 * r) * math.sin(dlon / 2) ** 2
+    return 6371.0 * (2 * math.atan2(math.sqrt(a), math.sqrt(1 - a)))
+
+
+def _parse_cache_key_center(cache_key: str) -> tuple[float, float] | None:
+    """Return (lat, lon) from cache_key 'lat:lon:radius:limit' or None."""
+    parts = cache_key.split(":")
+    if len(parts) < 2:
+        return None
+    try:
+        return (float(parts[0]), float(parts[1]))
+    except (ValueError, TypeError):
+        return None
+
+
+def _get_closest_cached_snapshot(
+    latitude: float, longitude: float, radius_m: int, limit: int
+) -> dict[str, Any] | None:
+    """On OpenAQ failure: return snapshot from cache whose center is closest to (lat, lon). Uses any cached data (even expired)."""
+    with _cache_lock:
+        if not _snapshot_cache:
+            return None
+        best_key: str | None = None
+        best_dist: float = 1e12
+        for key, entry in _snapshot_cache.items():
+            payload = entry.get("payload") if isinstance(entry, dict) else None
+            if not isinstance(payload, dict) or not isinstance(payload.get("points"), list):
+                continue
+            center = _parse_cache_key_center(key)
+            if center is None:
+                continue
+            d = _distance_km(latitude, longitude, center[0], center[1])
+            if d < best_dist:
+                best_dist = d
+                best_key = key
+        if best_key is None:
+            return None
+        out = dict(_snapshot_cache[best_key]["payload"])
+        out["fallbackFromCache"] = True
+        out["fallbackReason"] = "OpenAQ temporarily unavailable; showing nearest cached area."
+        out["fallbackDistanceKm"] = round(best_dist, 2)
+        return out
 
 
 def load_dotenv() -> None:
@@ -56,7 +107,10 @@ def load_dotenv() -> None:
 
         key, value = line.split("=", 1)
         key = key.strip()
-        value = value.strip().strip("\"'")
+        value = value.strip()
+        if value and not (value.startswith('"') or value.startswith("'")):
+            value = value.split("#")[0].strip()
+        value = value.strip("\"'")
         if key and key not in os.environ:
             os.environ[key] = value
 
@@ -107,7 +161,13 @@ def read_json_body(handler: SimpleHTTPRequestHandler) -> dict[str, Any]:
 def build_ssl_context() -> ssl.SSLContext | None:
     if os.getenv("SMART_HEALTH_SKIP_SSL_VERIFY", "").strip().lower() in {"1", "true", "yes"}:
         return ssl._create_unverified_context()
-    return ssl.create_default_context()
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+        ctx.load_verify_locations(certifi.where())
+    except ImportError:
+        pass
+    return ctx
 
 
 def fetch_openaq(path: str, api_key: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -335,24 +395,40 @@ def get_snapshot_with_cache(
     cache_key = f"{round(latitude, 4)}:{round(longitude, 4)}:{radius_m}:{limit}"
     now = time.time()
     with _cache_lock:
+        entry = _snapshot_cache.get(cache_key)
         if (
-            _snapshot_cache.get("key") == cache_key
-            and isinstance(_snapshot_cache.get("payload"), dict)
-            and float(_snapshot_cache.get("expires_at") or 0.0) > now
+            entry is not None
+            and isinstance(entry.get("payload"), dict)
+            and float(entry.get("expires_at") or 0.0) > now
         ):
-            return _snapshot_cache["payload"]
+            return entry["payload"]
 
-    snapshot = build_snapshot(
-        api_key=api_key,
-        latitude=latitude,
-        longitude=longitude,
-        radius_m=radius_m,
-        limit=limit,
-    )
+    try:
+        snapshot = build_snapshot(
+            api_key=api_key,
+            latitude=latitude,
+            longitude=longitude,
+            radius_m=radius_m,
+            limit=limit,
+        )
+    except (HTTPError, URLError, TimeoutError, RuntimeError, OSError):
+        fallback = _get_closest_cached_snapshot(latitude, longitude, radius_m, limit)
+        if fallback is not None:
+            return fallback
+        raise
+
     with _cache_lock:
-        _snapshot_cache["key"] = cache_key
-        _snapshot_cache["expires_at"] = now + CACHE_TTL_SECONDS
-        _snapshot_cache["payload"] = snapshot
+        if len(_snapshot_cache) >= _snapshot_cache_max:
+            expired = [k for k, v in _snapshot_cache.items() if float(v.get("expires_at") or 0) <= now]
+            for k in expired[: _snapshot_cache_max // 2]:
+                del _snapshot_cache[k]
+            if len(_snapshot_cache) >= _snapshot_cache_max:
+                oldest = min(_snapshot_cache.keys(), key=lambda k: _snapshot_cache[k].get("expires_at") or 0)
+                del _snapshot_cache[oldest]
+        _snapshot_cache[cache_key] = {
+            "expires_at": now + CACHE_TTL_SECONDS,
+            "payload": snapshot,
+        }
     return snapshot
 
 
@@ -362,43 +438,50 @@ def save_registration(record: dict[str, Any]) -> None:
         file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
-def load_users() -> dict[str, Any]:
-    if not USERS_FILE.exists():
-        return {}
+def migrate_users_json_to_db() -> None:
+    """One-time: copy users.json into SQLite if DB is empty and JSON exists."""
+    conn = _db.get_connection()
     try:
+        _db.init_db(conn)
+        if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
+            return
+        if not USERS_FILE.exists():
+            return
         data = json.loads(USERS_FILE.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def save_users(users: dict[str, Any]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    USERS_FILE.write_text(json.dumps(users, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def hash_password(password: str, salt_hex: str | None = None) -> str:
-    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 210_000)
-    return f"{salt.hex()}${digest.hex()}"
-
-
-def verify_password(password: str, packed_hash: str) -> bool:
-    parts = packed_hash.split("$", 1)
-    if len(parts) != 2:
-        return False
-    expected = hash_password(password, salt_hex=parts[0]).split("$", 1)[1]
-    return hmac.compare_digest(parts[1], expected)
+        if not isinstance(data, dict):
+            return
+        for username, profile in data.items():
+            if not isinstance(profile, dict):
+                continue
+            pw = profile.get("passwordHash") or ""
+            if not pw or username in (None, ""):
+                continue
+            first_name = normalize_name(profile.get("firstName", "")) or "User"
+            last_name = normalize_name(profile.get("lastName", "")) or "Name"
+            user_group = str(profile.get("userGroup") or "general").strip()
+            sensitivity = str(profile.get("sensitivity") or "medium").strip()
+            if user_group not in ALLOWED_GROUPS:
+                user_group = "general"
+            if sensitivity not in ALLOWED_SENSITIVITY:
+                sensitivity = "medium"
+            try:
+                _db.create_user(
+                    conn,
+                    username=username,
+                    password_hash=pw,
+                    first_name=first_name,
+                    last_name=last_name,
+                    user_group=user_group,
+                    sensitivity=sensitivity,
+                )
+            except sqlite3.IntegrityError:
+                pass
+    finally:
+        conn.close()
 
 
 def serialize_profile(user: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "username": user.get("username", ""),
-        "firstName": user.get("firstName", ""),
-        "lastName": user.get("lastName", ""),
-        "userGroup": user.get("userGroup", "general"),
-        "sensitivity": user.get("sensitivity", "medium"),
-    }
+    return _db.row_to_profile(user)
 
 
 def format_telegram_message(payload: dict[str, Any]) -> str:
@@ -478,6 +561,10 @@ class AppHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/health":
             self.send_json(200, {"ok": True})
             return
+        if parsed.path == "/api/config":
+            bot_username = os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
+            self.send_json(200, {"telegramBotUsername": bot_username})
+            return
         if parsed.path == "/api/air-quality":
             self.handle_air_quality(parsed.query)
             return
@@ -520,7 +607,7 @@ class AppHandler(SimpleHTTPRequestHandler):
         longitude = to_float(params.get("lon", [DEFAULT_LON])[0], DEFAULT_LON) or DEFAULT_LON
 
         radius = max(5_000, min(radius or DEFAULT_RADIUS_M, 25_000))
-        limit = max(3, min(limit or DEFAULT_LIMIT, 20))
+        limit = max(3, min(limit or DEFAULT_LIMIT, 50))
         latitude = max(-90.0, min(latitude, 90.0))
         longitude = max(-180.0, min(longitude, 180.0))
 
@@ -574,22 +661,22 @@ class AppHandler(SimpleHTTPRequestHandler):
             return
 
         with _users_lock:
-            users = load_users()
-            if username in users:
-                self.send_json(409, {"error": "username already exists"})
-                return
-            profile = {
-                "username": username,
-                "firstName": first_name,
-                "lastName": last_name,
-                "userGroup": user_group,
-                "sensitivity": sensitivity,
-                "passwordHash": hash_password(password),
-                "createdAt": datetime.now(timezone.utc).isoformat(),
-                "updatedAt": datetime.now(timezone.utc).isoformat(),
-            }
-            users[username] = profile
-            save_users(users)
+            conn = _db.get_connection()
+            try:
+                if _db.get_user_by_username(conn, username) is not None:
+                    self.send_json(409, {"error": "username already exists"})
+                    return
+                profile = _db.create_user(
+                    conn,
+                    username=username,
+                    password_hash=_db.hash_password(password),
+                    first_name=first_name,
+                    last_name=last_name,
+                    user_group=user_group,
+                    sensitivity=sensitivity,
+                )
+            finally:
+                conn.close()
 
         save_registration(
             {
@@ -618,13 +705,16 @@ class AppHandler(SimpleHTTPRequestHandler):
             return
 
         with _users_lock:
-            users = load_users()
-            user = users.get(username)
+            conn = _db.get_connection()
+            try:
+                user = _db.get_user_by_username(conn, username)
+            finally:
+                conn.close()
 
         if not isinstance(user, dict):
             self.send_json(401, {"error": "invalid credentials"})
             return
-        if not verify_password(password, str(user.get("passwordHash") or "")):
+        if not _db.verify_password(password, str(user.get("password_hash") or "")):
             self.send_json(401, {"error": "invalid credentials"})
             return
         self.send_json(200, {"ok": True, "profile": serialize_profile(user)})
@@ -643,6 +733,12 @@ class AppHandler(SimpleHTTPRequestHandler):
         user_group = str(payload.get("userGroup") or "").strip()
         sensitivity = str(payload.get("sensitivity") or "").strip()
         new_password = str(payload.get("newPassword") or "")
+        interval_raw = payload.get("updateIntervalMinutes")
+        update_interval_minutes = to_int(interval_raw) if interval_raw is not None else None
+        if update_interval_minutes is not None and update_interval_minutes not in (1, 10, 30, 60, 360, 720):
+            update_interval_minutes = 60
+        alert_only = payload.get("alertOnlyWhenThreshold")
+        alert_only_when_threshold = bool(alert_only) if alert_only is not None else None
 
         if not username or not password:
             self.send_json(400, {"error": "username and password are required"})
@@ -661,25 +757,32 @@ class AppHandler(SimpleHTTPRequestHandler):
             return
 
         with _users_lock:
-            users = load_users()
-            user = users.get(username)
-            if not isinstance(user, dict):
-                self.send_json(401, {"error": "invalid credentials"})
-                return
-            if not verify_password(password, str(user.get("passwordHash") or "")):
-                self.send_json(401, {"error": "invalid credentials"})
-                return
+            conn = _db.get_connection()
+            try:
+                user = _db.get_user_by_username(conn, username)
+                if not isinstance(user, dict):
+                    self.send_json(401, {"error": "invalid credentials"})
+                    return
+                if not _db.verify_password(password, str(user.get("password_hash") or "")):
+                    self.send_json(401, {"error": "invalid credentials"})
+                    return
+                user = _db.update_user(
+                    conn,
+                    username,
+                    first_name=first_name,
+                    last_name=last_name,
+                    user_group=user_group,
+                    sensitivity=sensitivity,
+                    password_hash=_db.hash_password(new_password) if new_password else None,
+                    update_interval_minutes=update_interval_minutes,
+                    alert_only_when_threshold=alert_only_when_threshold,
+                )
+            finally:
+                conn.close()
 
-            user["firstName"] = first_name
-            user["lastName"] = last_name
-            user["userGroup"] = user_group
-            user["sensitivity"] = sensitivity
-            user["updatedAt"] = datetime.now(timezone.utc).isoformat()
-            if new_password:
-                user["passwordHash"] = hash_password(new_password)
-            users[username] = user
-            save_users(users)
-
+        if not user:
+            self.send_json(401, {"error": "invalid credentials"})
+            return
         self.send_json(200, {"ok": True, "profile": serialize_profile(user)})
 
     def handle_notify(self) -> None:
@@ -698,13 +801,36 @@ class AppHandler(SimpleHTTPRequestHandler):
             return
 
         bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-        chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-        if not bot_token or not chat_id:
+        if not bot_token:
             self.send_json(
                 501,
                 {
                     "error": "Telegram is not configured",
-                    "hint": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in smart_health_alerts/.env",
+                    "hint": "Set TELEGRAM_BOT_TOKEN in .env",
+                },
+            )
+            return
+
+        chat_id = None
+        user_obj = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+        username = normalize_username(user_obj.get("username", ""))
+        if username:
+            with _users_lock:
+                conn = _db.get_connection()
+                try:
+                    user = _db.get_user_by_username(conn, username)
+                    if user and user.get("telegram_chat_id"):
+                        chat_id = str(user["telegram_chat_id"]).strip()
+                finally:
+                    conn.close()
+        if not chat_id:
+            chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+        if not chat_id:
+            self.send_json(
+                501,
+                {
+                    "error": "Telegram chat not linked",
+                    "hint": "Link your account in the Telegram bot (/link username password) or set TELEGRAM_CHAT_ID in .env",
                 },
             )
             return
@@ -723,8 +849,14 @@ class AppHandler(SimpleHTTPRequestHandler):
 
 def main() -> None:
     load_dotenv()
-    port = to_int(os.getenv("SMART_HEALTH_PORT"), 8080) or 8080
-    host = os.getenv("SMART_HEALTH_HOST", "127.0.0.1")
+    conn = _db.get_connection()
+    try:
+        _db.init_db(conn)
+    finally:
+        conn.close()
+    migrate_users_json_to_db()
+    port = to_int(os.environ.get("PORT") or os.environ.get("SMART_HEALTH_PORT"), 8080) or 8080
+    host = "0.0.0.0" if os.environ.get("PORT") else os.getenv("SMART_HEALTH_HOST", "127.0.0.1")
 
     server = ThreadingHTTPServer((host, port), AppHandler)
     print(f"Smart Health Alerts server: http://{host}:{port}")

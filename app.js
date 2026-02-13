@@ -30,11 +30,12 @@ const DEFAULT = { lat: 43.238949, lon: 76.889709 };
 
 const BACKEND = {
   air: "/api/air-quality",
+  config: "/api/config",
   notify: "/api/notify",
   register: "/api/register",
   login: "/api/login",
   profile: "/api/profile",
-  refreshMs: 5 * 60 * 1000
+  refreshMs: 10 * 60 * 1000
 };
 
 const STORAGE_KEY = "smart_health_session_v2";
@@ -58,6 +59,7 @@ const state = {
 
 let points = buildFallbackPoints();
 let leafletMap = null;
+let zonesLayer = null;
 let markerLayer = null;
 let userMarkerLayer = null;
 
@@ -83,7 +85,6 @@ const ui = {
   forecastMonitorName: $("forecastMonitorName"),
   forecastPanelTitle: $("forecastPanelTitle"),
   forecastPanelSubtitle: $("forecastPanelSubtitle"),
-  refreshBtn: $("refreshBtn"),
   channelSegment: $("channelSegment"),
   sourceSegment: $("sourceSegment"),
   editProfileBtn: $("editProfileBtn"),
@@ -95,6 +96,7 @@ const ui = {
   error: $("registerError"),
   cancel: $("registerCancelBtn"),
   submit: $("registerSubmitBtn"),
+  switchMode: $("registerSwitchMode"),
   title: $("registerTitle"),
   modeLabel: $("registerModeLabel"),
   username: $("usernameInput"),
@@ -102,7 +104,14 @@ const ui = {
   firstName: $("firstNameInput"),
   lastName: $("lastNameInput"),
   group: $("registerGroupSelect"),
-  sensitivity: $("registerSensitivitySelect")
+  sensitivity: $("registerSensitivitySelect"),
+  intervalSelect: $("registerIntervalSelect"),
+  thresholdCheck: $("registerThresholdCheck"),
+  labelTelegramInterval: $("labelTelegramInterval"),
+  labelTelegramThreshold: $("labelTelegramThreshold"),
+  telegramBotBlock: $("telegramBotBlock"),
+  telegramBotLink: $("telegramBotLink"),
+  telegramBotQr: $("telegramBotQr")
 };
 
 const fields = {
@@ -421,6 +430,7 @@ function initMap() {
     maxZoom: 19,
     attribution: "&copy; OpenStreetMap"
   }).addTo(leafletMap);
+  zonesLayer = window.L.layerGroup().addTo(leafletMap);
   markerLayer = window.L.layerGroup().addTo(leafletMap);
   userMarkerLayer = window.L.layerGroup().addTo(leafletMap);
 }
@@ -432,21 +442,52 @@ function renderMap() {
   }
 
   initMap();
-  if (!leafletMap || !markerLayer) return;
+  if (!leafletMap || !markerLayer || !zonesLayer) return;
 
+  zonesLayer.clearLayers();
   markerLayer.clearLayers();
   userMarkerLayer.clearLayers();
   const bounds = [];
+
+  const validPoints = points.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon));
+  const Delaunay = window.d3 && window.d3.Delaunay;
+  if (validPoints.length >= 3 && Delaunay) {
+    const lons = validPoints.map((p) => p.lon);
+    const lats = validPoints.map((p) => p.lat);
+    const pad = 0.02;
+    const xmin = Math.min(...lons) - pad;
+    const ymin = Math.min(...lats) - pad;
+    const xmax = Math.max(...lons) + pad;
+    const ymax = Math.max(...lats) + pad;
+    const delaunay = Delaunay.from(validPoints, (p) => p.lon, (p) => p.lat);
+    const voronoi = delaunay.voronoi([xmin, ymin, xmax, ymax]);
+    for (let i = 0; i < validPoints.length; i++) {
+      const poly = Array.from(voronoi.cellPolygon(i));
+      if (!poly || poly.length < 3) continue;
+      const latLngs = poly.map(([lon, lat]) => [lat, lon]);
+      const color = mapPmColor(validPoints[i].pm25);
+      const zone = window.L.polygon(latLngs, {
+        fillColor: color,
+        fillOpacity: 0.42,
+        weight: 1.5,
+        color: color,
+        opacity: 0.85
+      });
+      const pt = validPoints[i];
+      zone.bindPopup(`<strong>${pt.name}</strong><br>PM2.5: ${pt.pm25.toFixed(1)}<br>AQI: ${pm25ToAqi(pt.pm25)}`);
+      zonesLayer.addLayer(zone);
+    }
+  }
 
   points.forEach((point) => {
     if (!Number.isFinite(point.lat) || !Number.isFinite(point.lon)) return;
     bounds.push([point.lat, point.lon]);
     const marker = window.L.circleMarker([point.lat, point.lon], {
-      radius: 9,
+      radius: 10,
       color: mapPmColor(point.pm25),
       weight: 2,
       fillColor: mapPmColor(point.pm25),
-      fillOpacity: 0.5
+      fillOpacity: 0.72
     });
     const observed = point.observedAt ? new Date(point.observedAt).toLocaleString("ru-RU") : "нет метки времени";
     marker.bindPopup(`<strong>${point.name}</strong><br>PM2.5: ${point.pm25.toFixed(1)}<br>AQI: ${pm25ToAqi(point.pm25)}<br>Измерение: ${observed}`);
@@ -506,7 +547,7 @@ function renderAlerts() {
 
 function renderBadge() {
   if (!state.registration) {
-    ui.badge.textContent = "Профиль: не задан";
+    ui.badge.textContent = "Профиль: не задан — войдите или зарегистрируйтесь";
     return;
   }
   const profile = state.registration;
@@ -514,10 +555,18 @@ function renderBadge() {
   ui.badge.textContent = `Профиль: ${profile.firstName} ${profile.lastName} (@${profile.username}) | ${profiles[profile.userGroup]} | Чувствительность: ${sensitivity}`;
 }
 
+function renderNav() {
+  const loggedIn = !!state.registration;
+  if (ui.registerOpenBtn) ui.registerOpenBtn.style.display = loggedIn ? "none" : "";
+  if (ui.loginOpenBtn) ui.loginOpenBtn.style.display = loggedIn ? "none" : "";
+  if (ui.logoutBtn) ui.logoutBtn.style.display = loggedIn ? "" : "none";
+}
+
 function renderAll() {
   const cityAqi = Math.round(points.reduce((sum, point) => sum + pm25ToAqi(point.pm25), 0) / Math.max(points.length, 1));
   const forecast = computeNearestMonitorForecast24h();
 
+  renderNav();
   renderMap();
   renderTable();
   ui.cityAqi.textContent = String(cityAqi);
@@ -553,13 +602,7 @@ function renderAll() {
 }
 
 function syncActionButton() {
-  if (state.dataMode === "realtime") {
-    ui.refreshBtn.textContent = state.isFetching ? "Обновление..." : "Обновить данные";
-    ui.refreshBtn.disabled = state.isFetching;
-    return;
-  }
-  ui.refreshBtn.disabled = false;
-  ui.refreshBtn.textContent = state.simulationRunning ? "Пауза симуляции" : "Возобновить симуляцию";
+  // Data refreshes on server schedule (10 min) or when page loads; no manual refresh button
 }
 
 function formatUpdatedTime(iso) {
@@ -569,6 +612,8 @@ function formatUpdatedTime(iso) {
 
 async function fetchRealtimeSnapshot() {
   const url = new URL(BACKEND.air, window.location.origin);
+  url.searchParams.set("limit", "40");
+  url.searchParams.set("radius", "25000");
   if (state.userLocation) {
     url.searchParams.set("lat", state.userLocation.lat.toFixed(5));
     url.searchParams.set("lon", state.userLocation.lon.toFixed(5));
@@ -622,7 +667,13 @@ function applyRealtimeSnapshot(snapshot) {
   }
   points = toRealtimePoints(snapshot);
   state.providerMode = "realtime";
-  setStatus(`OpenAQ обновлен в ${formatUpdatedTime(snapshot?.updatedAt ?? new Date().toISOString())}. Точек: ${points.length}.`, "good");
+  const cacheNote = snapshot?.fallbackFromCache
+    ? " Данные из кэша ближайшего района (OpenAQ временно недоступен)."
+    : "";
+  setStatus(
+    `OpenAQ обновлен в ${formatUpdatedTime(snapshot?.updatedAt ?? new Date().toISOString())}. Точек: ${points.length}.${cacheNote}`,
+    snapshot?.fallbackFromCache ? "warn" : "good"
+  );
   evaluateAlerts();
   renderAll();
 }
@@ -709,6 +760,9 @@ function applyProfile(profile) {
   state.registration = profile;
   state.profile = profile.userGroup;
   state.sensitivity = profile.sensitivity;
+  if (profile.defaultLat != null && profile.defaultLon != null && Number.isFinite(profile.defaultLat) && Number.isFinite(profile.defaultLon)) {
+    state.userLocation = { lat: profile.defaultLat, lon: profile.defaultLon };
+  }
   renderBadge();
 }
 
@@ -727,6 +781,8 @@ function modalMode(mode) {
   [fields.firstName, fields.lastName, fields.group, fields.sensitivity].forEach((field) => {
     field.style.display = isLogin ? "none" : "";
   });
+  if (ui.labelTelegramInterval) ui.labelTelegramInterval.style.display = isEdit ? "" : "none";
+  if (ui.labelTelegramThreshold) ui.labelTelegramThreshold.style.display = isEdit ? "" : "none";
   ui.firstName.required = !isLogin;
   ui.lastName.required = !isLogin;
   ui.group.required = !isLogin;
@@ -748,10 +804,26 @@ function openModal(mode, prefill = null, allowCancel = true) {
   ui.lastName.value = base.lastName || "";
   ui.group.value = base.userGroup || "general";
   ui.sensitivity.value = base.sensitivity || "medium";
+  if (ui.intervalSelect) ui.intervalSelect.value = String(base.updateIntervalMinutes || 60);
+  if (ui.thresholdCheck) ui.thresholdCheck.checked = !!base.alertOnlyWhenThreshold;
   ui.username.readOnly = mode === "edit";
   ui.username.style.opacity = mode === "edit" ? "0.75" : "1";
   ui.error.textContent = "";
   ui.cancel.style.display = allowCancel ? "inline-flex" : "none";
+  if (ui.switchMode) {
+    if (mode === "login") {
+      ui.switchMode.innerHTML = 'Нет аккаунта? <button type="button" class="link-btn" data-switch-to="register">Зарегистрироваться</button>';
+      ui.switchMode.style.display = "";
+    } else if (mode === "register") {
+      ui.switchMode.innerHTML = 'Уже есть аккаунт? <button type="button" class="link-btn" data-switch-to="login">Войти</button>';
+      ui.switchMode.style.display = "";
+    } else {
+      ui.switchMode.style.display = "none";
+    }
+    ui.switchMode.querySelector("button")?.addEventListener("click", function () {
+      openModal(this.dataset.switchTo === "login" ? "login" : "register", null, true);
+    });
+  }
   ui.modal.classList.remove("hidden");
   ui.modal.setAttribute("aria-hidden", "false");
   setTimeout(() => ui.username.focus(), 50);
@@ -795,6 +867,8 @@ async function submitAuth(event) {
       userGroup: ui.group.value,
       sensitivity: ui.sensitivity.value
     };
+    if (state.authMode === "edit" && ui.intervalSelect) payload.updateIntervalMinutes = parseInt(ui.intervalSelect.value, 10);
+    if (state.authMode === "edit" && ui.thresholdCheck) payload.alertOnlyWhenThreshold = ui.thresholdCheck.checked;
 
     if (!payload.firstName || !payload.lastName) {
       ui.error.textContent = "Введите имя и фамилию.";
@@ -834,14 +908,6 @@ function bindEvents() {
     }
   });
 
-  ui.refreshBtn.addEventListener("click", () => {
-    if (state.dataMode === "realtime") refreshRealtime(true);
-    else {
-      state.simulationRunning = !state.simulationRunning;
-      syncActionButton();
-    }
-  });
-
   ui.editProfileBtn.addEventListener("click", () => {
     if (!state.registration) openModal("login", null, true);
     else openModal("edit", state.registration, true);
@@ -873,6 +939,8 @@ function requestLocation() {
   }
   navigator.geolocation.getCurrentPosition(
     (position) => {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("lat") && params.has("lon")) return;
       state.userLocation = {
         lat: position.coords.latitude,
         lon: position.coords.longitude,
@@ -891,12 +959,39 @@ function requestLocation() {
   );
 }
 
+async function loadTelegramBotConfig() {
+  if (!ui.telegramBotBlock || !ui.telegramBotLink || !ui.telegramBotQr) return;
+  try {
+    const res = await fetch(BACKEND.config, { method: "GET", cache: "no-store" });
+    const data = await res.json().catch(() => ({}));
+    const username = data.telegramBotUsername && String(data.telegramBotUsername).trim();
+    if (username) {
+      const botUrl = `https://t.me/${username.replace(/^@/, "")}`;
+      ui.telegramBotLink.href = botUrl;
+      ui.telegramBotLink.textContent = `@${username.replace(/^@/, "")} — открыть в Telegram`;
+      ui.telegramBotQr.src = `https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(botUrl)}`;
+    } else {
+      ui.telegramBotLink.textContent = "Добавьте TELEGRAM_BOT_USERNAME в .env на сервере";
+    }
+  } catch (e) {
+    ui.telegramBotLink.textContent = "Не удалось загрузить конфиг бота";
+  }
+}
+
 async function initialize() {
   bindEvents();
+  loadTelegramBotConfig();
   const session = loadSession();
   if (session) applyProfile(session);
-  else openModal("register", null, false);
-  requestLocation();
+  const params = new URLSearchParams(window.location.search);
+  const urlLat = params.get("lat");
+  const urlLon = params.get("lon");
+  if (urlLat != null && urlLon != null) {
+    const lat = parseFloat(urlLat);
+    const lon = parseFloat(urlLon);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) state.userLocation = { lat, lon };
+  }
+  if (!state.userLocation) requestLocation();
   renderAll();
   syncActionButton();
   setInterval(() => {

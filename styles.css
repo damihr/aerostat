@@ -313,9 +313,91 @@ input {
   color: var(--ink);
 }
 
+.map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 10px;
+  padding: 8px 0 0;
+  border-top: 1px solid rgba(26, 45, 51, 0.12);
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+
+.map-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-legend-item::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--legend-color, #999);
+}
+
+.hidden {
+  display: none !important;
+}
+
+.telegram-bot-block {
+  margin-top: 14px;
+}
+
+.telegram-bot-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+.telegram-bot-info {
+  flex: 1;
+  min-width: 260px;
+}
+
+.telegram-bot-title {
+  margin: 0 0 6px;
+  font-size: 1.1rem;
+}
+
+.telegram-bot-desc {
+  margin: 0 0 12px;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+  line-height: 1.4;
+}
+
+.telegram-bot-desc code {
+  background: rgba(26, 45, 51, 0.08);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.8em;
+}
+
+.telegram-bot-btn {
+  display: inline-block;
+  text-decoration: none;
+}
+
+.telegram-qr-wrap {
+  flex-shrink: 0;
+}
+
+.telegram-qr-wrap img {
+  border-radius: 12px;
+  border: 1px solid rgba(26, 45, 51, 0.18);
+  display: block;
+}
+
 .table-wrap {
   margin-top: 14px;
   overflow-x: auto;
+  max-height: 420px;
+  overflow-y: auto;
 }
 
 table {
@@ -502,6 +584,34 @@ th {
   display: flex;
   gap: 8px;
   margin-top: 6px;
+}
+
+.modal-switch {
+  margin-top: 12px;
+  font-size: 0.9rem;
+  color: var(--ink-soft);
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  color: var(--accent, #0d9488);
+  cursor: pointer;
+  text-decoration: underline;
+  padding: 0;
+  font: inherit;
+}
+
+.link-btn:hover {
+  opacity: 0.85;
+}
+
+.profile-telegram-field {
+  display: none;
+}
+
+.profile-telegram-field select {
+  margin-left: 8px;
 }
 
 .register-error {
